@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>finer · ascii</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500&display=swap');
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100dvh;
+            height: -webkit-fill-available;
+            background: #0a0a0a;
+            overflow: hidden;
+            font-family: 'JetBrains Mono', 'SF Mono', monospace;
+            touch-action: manipulation;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        canvas#ascii-canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: block;
+            image-rendering: pixelated;
+            background: #0a0a0a;
+            z-index: 1;
+            transform: scaleX(-1);
+        }
+
+        video#video-source {
+            display: none;
+        }
+
+        .flash {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: white;
+            opacity: 0;
+            pointer-events: none;
+            z-index: 100;
+            transition: opacity 0.1s ease;
+        }
+
+        .flash.active {
+            opacity: 1;
+        }
+
+        /* Hint overlay */
+        .hint {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: rgba(255, 255, 255, 0.9);
+            font-size: 14px;
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+            pointer-events: none;
+            z-index: 20;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 12px 24px;
+            border-radius: 24px;
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            white-space: nowrap;
+        }
+
+        .hint.visible {
+            opacity: 1;
+        }
+
+        /* Preview overlay */
+        .preview-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.95);
+            z-index: 50;
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 20px;
+        }
+
+        .preview-overlay.active {
+            display: flex;
+        }
+
+        .preview-image {
+            max-width: 90%;
+            max-height: 70%;
+            border-radius: 8px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+            /* Mirror the preview image */
+            transform: scaleX(-1);
+        }
+
+        .preview-controls {
+            display: flex;
+            gap: 16px;
+        }
+
+        .preview-btn {
+            padding: 14px 32px;
+            border-radius: 24px;
+            border: none;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        .preview-btn.save {
+            background: #2ecc71;
+            color: white;
+        }
+
+        .preview-btn.save:hover {
+            background: #27ae60;
+            transform: translateY(-2px);
+        }
+
+        .preview-btn.cancel {
+            background: rgba(255, 255, 255, 0.1);
+            color: rgba(255, 255, 255, 0.8);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+
+        .preview-btn.cancel:hover {
+            background: rgba(255, 255, 255, 0.2);
+        }
+
+        /* Touch area - only active when not in preview */
+        .touch-area {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            cursor: pointer;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .touch-area.disabled {
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="ascii-canvas"></canvas>
+    <video id="video-source" autoplay playsinline muted></video>
+    <div class="flash" id="flash"></div>
+    <div class="hint" id="hint">Double tap to capture</div>
+    <div class="touch-area" id="touch-area"></div>
+
+    <!-- Preview Overlay -->
+    <div class="preview-overlay" id="preview-overlay">
+        <img class="preview-image" id="preview-image" src="" alt="capture">
+        <div class="preview-controls">
+            <button class="preview-btn cancel" id="btn-cancel">Cancel</button>
+            <button class="preview-btn save" id="btn-save">Save</button>
+        </div>
+    </div>
+
+<script>
+(function() {
+    const video = document.getElementById('video-source');
+    const canvas = document.getElementById('ascii-canvas');
+    const ctx = canvas.getContext('2d');
+    const flash = document.getElementById('flash');
+    const hint = document.getElementById('hint');
+    const touchArea = document.getElementById('touch-area');
+    const previewOverlay = document.getElementById('preview-overlay');
+    const previewImage = document.getElementById('preview-image');
+    const btnSave = document.getElementById('btn-save');
+    const btnCancel = document.getElementById('btn-cancel');
+
+    const offCanvas = document.createElement('canvas');
+    const offCtx = offCanvas.getContext('2d');
+
+    const CHAR_W = 4;
+    const CHAR_H = 7;
+    const asciiChars = " .'`^\",:;Il!i><~+_-?][}{1)(|\\\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+    
+    let cols = 0, rows = 0;
+    let lastTapTime = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+    let hintTimeout = null;
+    let isPreviewMode = false;
+    let capturedDataUrl = null;
+    const DOUBLE_TAP_DELAY = 300; // ms
+    const DOUBLE_TAP_DISTANCE = 30; // pixels
+
+    ctx.font = `${CHAR_H}px 'JetBrains Mono', monospace`;
+    ctx.textBaseline = 'top';
+
+    function updateGrid() {
+        const screenW = window.innerWidth;
+        const screenH = window.innerHeight;
+        
+        cols = Math.floor(screenW / CHAR_W);
+        rows = Math.floor(screenH / CHAR_H);
+
+        if (cols < 1) cols = 1;
+        if (rows < 1) rows = 1;
+
+        canvas.width = cols * CHAR_W;
+        canvas.height = rows * CHAR_H;
+    }
+
+    window.addEventListener('resize', updateGrid);
+    updateGrid();
+
+    let animationId = null;
+    let currentStream = null;
+    let isStreaming = false;
+
+    function draw() {
+        if (!isStreaming || video.readyState < 2 || isPreviewMode) {
+            if (!isPreviewMode) animationId = requestAnimationFrame(draw);
+            return;
+        }
+
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (vw === 0 || vh === 0) {
+            animationId = requestAnimationFrame(draw);
+            return;
+        }
+
+        if (offCanvas.width !== vw || offCanvas.height !== vh) {
+            offCanvas.width = vw;
+            offCanvas.height = vh;
+        }
+
+        offCtx.drawImage(video, 0, 0, vw, vh);
+
+        let imageData;
+        try {
+            imageData = offCtx.getImageData(0, 0, vw, vh);
+        } catch (e) {
+            animationId = requestAnimationFrame(draw);
+            return;
+        }
+        const data = imageData.data;
+
+        const stepX = Math.max(1, Math.floor(vw / cols));
+        const stepY = Math.max(1, Math.floor(vh / rows));
+
+        ctx.fillStyle = '#0a0a0a';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+                const startX = c * stepX;
+                const startY = r * stepY;
+                const endX = Math.min(startX + stepX, vw);
+                const endY = Math.min(startY + stepY, vh);
+
+                let sumR = 0, sumG = 0, sumB = 0;
+                let count = 0;
+
+                for (let y = startY; y < endY; y++) {
+                    for (let x = startX; x < endX; x++) {
+                        const idx = (y * vw + x) * 4;
+                        sumR += data[idx];
+                        sumG += data[idx + 1];
+                        sumB += data[idx + 2];
+                        count++;
+                    }
+                }
+
+                if (count === 0) continue;
+
+                const avgR = sumR / count;
+                const avgG = sumG / count;
+                const avgB = sumB / count;
+
+                const brightness = 0.2126 * avgR + 0.7152 * avgG + 0.0722 * avgB;
+                const charIndex = Math.min(asciiChars.length - 1, Math.floor((brightness / 255) * asciiChars.length));
+                const ch = asciiChars[charIndex];
+
+                const tintR = Math.round(avgR * 0.8 + 40);
+                const tintG = Math.round(avgG * 0.8 + 40);
+                const tintB = Math.round(avgB * 0.8 + 40);
+                
+                ctx.fillStyle = `rgb(${tintR}, ${tintG}, ${tintB})`;
+                ctx.fillText(ch, c * CHAR_W, r * CHAR_H);
+            }
+        }
+
+        animationId = requestAnimationFrame(draw);
+    }
+
+    function start() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+        
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } })
+        .then(stream => {
+            currentStream = stream;
+            video.srcObject = stream;
+            video.play().catch(e => console.warn('play error', e));
+            isStreaming = true;
+            
+            video.onloadedmetadata = () => {
+                if (!animationId) animationId = requestAnimationFrame(draw);
+            };
+
+            if (video.readyState >= 1 && !animationId) {
+                animationId = requestAnimationFrame(draw);
+            }
+        })
+        .catch(err => {
+            console.error('Camera error:', err);
+        });
+    }
+
+    function showPreview() {
+        isPreviewMode = true;
+        touchArea.classList.add('disabled');
+        capturedDataUrl = canvas.toDataURL('image/png');
+        previewImage.src = capturedDataUrl;
+        previewOverlay.classList.add('active');
+    }
+
+    function hidePreview() {
+        isPreviewMode = false;
+        touchArea.classList.remove('disabled');
+        previewOverlay.classList.remove('active');
+        capturedDataUrl = null;
+        // Resume animation
+        if (!animationId) animationId = requestAnimationFrame(draw);
+    }
+
+    function saveCapture() {
+        if (!capturedDataUrl) return;
+        
+        const link = document.createElement('a');
+        link.download = `ascii-capture-${Date.now()}.png`;
+        link.href = capturedDataUrl;
+        link.click();
+        
+        hidePreview();
+    }
+
+    function capture() {
+        flash.classList.add('active');
+        setTimeout(() => flash.classList.remove('active'), 100);
+        
+        // Stop animation and show preview
+        if (animationId) {
+            cancelAnimationFrame(animationId);
+            animationId = null;
+        }
+        
+        showPreview();
+    }
+
+    function showHint() {
+        hint.classList.add('visible');
+        
+        if (hintTimeout) clearTimeout(hintTimeout);
+        hintTimeout = setTimeout(() => {
+            hint.classList.remove('visible');
+        }, 1500);
+    }
+
+    function getDistance(x1, y1, x2, y2) {
+        return Math.sqrt(Math.pow(x2 - x1, 2) + Math.pow(y2 - y1, 2));
+    }
+
+    function handleTouchStart(e) {
+        if (isPreviewMode) return;
+        e.preventDefault();
+        
+        const touch = e.touches[0];
+        const currentTime = Date.now();
+        const currentX = touch.clientX;
+        const currentY = touch.clientY;
+        
+        const timeDiff = currentTime - lastTapTime;
+        const distance = getDistance(currentX, currentY, lastTapX, lastTapY);
+        
+        if (timeDiff < DOUBLE_TAP_DELAY && timeDiff > 0 && distance < DOUBLE_TAP_DISTANCE) {
+            // Double tap detected - cancel hint and capture
+            if (hintTimeout) clearTimeout(hintTimeout);
+            hint.classList.remove('visible');
+            capture();
+            
+            // Reset
+            lastTapTime = 0;
+            lastTapX = 0;
+            lastTapY = 0;
+        } else {
+            // Single tap - show hint only
+            showHint();
+            
+            // Store this tap info for potential double tap
+            lastTapTime = currentTime;
+            lastTapX = currentX;
+            lastTapY = currentY;
+        }
+    }
+
+    // Only use touch events for better control
+    touchArea.addEventListener('touchstart', handleTouchStart, { passive: false });
+    
+    // Prevent mouse clicks from triggering capture
+    touchArea.addEventListener('click', (e) => {
+        if (isPreviewMode) return;
+        e.preventDefault();
+        showHint();
+    });
+
+    btnSave.addEventListener('click', saveCapture);
+    btnCancel.addEventListener('click', hidePreview);
+
+    // Prevent zoom on double tap
+    let lastTouchEnd = 0;
+    document.addEventListener('touchend', (e) => {
+        const now = Date.now();
+        if (now - lastTouchEnd <= 300) {
+            e.preventDefault();
+        }
+        lastTouchEnd = now;
+    }, false);
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+    } else {
+        start();
+    }
+
+    window.addEventListener('beforeunload', () => {
+        if (currentStream) currentStream.getTracks().forEach(t => t.stop());
+        if (animationId) cancelAnimationFrame(animationId);
+    });
+})();
+</script>
+</body>
+</html>
